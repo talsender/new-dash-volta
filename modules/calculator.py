@@ -78,6 +78,22 @@ def calculate_meetings_bonus(meetings: int, individual_rate: float, center_meets
     return meetings * (base + extra)
 
 
+# Approved by Josh for אלינור אדזיאשוילי alone: ₪ per gross hour, paid as its
+# own line on top of her regular bonus. Keyed by employee number rather than
+# name, because names drift in the reports — Coral's did.
+_HOURLY_BONUS_BY_EMPLOYEE = {98752: 3}
+
+
+def hourly_bonus_rate(employee_id: int) -> float:
+    return _HOURLY_BONUS_BY_EMPLOYEE.get(employee_id, 0)
+
+
+def calculate_hourly_bonus(employee_id: int, gross_hours: float) -> int:
+    """₪ owed on top of the regular bonus. Zero for everyone without an approved rate."""
+    rate = hourly_bonus_rate(employee_id)
+    return round(gross_hours * rate) if rate and gross_hours > 0 else 0
+
+
 def calculate_gross_work_hours(attendance_df: pd.DataFrame, employee_id: int) -> float:
     """Hours on the clock, breaks included.
 

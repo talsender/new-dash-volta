@@ -6,7 +6,7 @@ from modules.calculator import (calculate_work_hours, calculate_meetings_per_hou
                                  calculate_idle_pct, calculate_answer_rate,
                                  calculate_role_factor,
                                  calculate_calls_per_hour, calls_per_standard_day,
-                                 calculate_gross_work_hours,
+                                 calculate_gross_work_hours, calculate_hourly_bonus,
                                  calculate_center_rate,
                                  calculate_agent_bonus, calculate_manager_bonus)
 
@@ -228,6 +228,10 @@ def compute_month(att_file, vc_file, fb_file, manual, agents, settings, month_la
                   "feedback_score": k["feedback_score"], "phoenix": k["phoenix"]}
         b = calculate_agent_bonus(kpi_in, center_meets, settings,
                                   role_factor=k.get("role_factor", 1.0))
+        # paid per hour, so it already shrinks with time in the role — not prorated
+        hourly = calculate_hourly_bonus(k["employee_id"], k.get("gross_hours", 0.0))
+        b["hourly_bonus"] = hourly
+        b["total"] += hourly      # "total" is what the agent is paid, so it carries it
         bonus_data.append({"name": k["name"], "employee_id": k["employee_id"],
                            "role_days": k.get("role_days", month_days), **b})
 

@@ -51,6 +51,7 @@ def build_monthly_agent_email(agent_kpi: dict, agent_bonus: dict,
             ['סרק', f"₪{b['idle_bonus']:,}"],
             ['משוב', f"₪{b['feedback_bonus']:,}"],
             ['פניקס', f"₪{b['phoenix_bonus']:,}"],
+            *([['בונוס שעתי', f"₪{b['hourly_bonus']:,}"]] if b.get('hourly_bonus') else []),
             ['סה"כ', f"₪{b['total']:,}"]]
     table = _table(['רכיב', 'סכום'], rows)
     return _WRAP.format(f'<h2>שלום {_html.escape(agent_name)},</h2><p>פירוט בונוס — {_html.escape(month_label)}</p>{table}')

@@ -3,7 +3,7 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from modules.config_manager import load_settings
-from modules.calculator import calculate_answer_rate
+from modules.calculator import calculate_answer_rate, hourly_bonus_rate
 from modules.month_calc import days_in_month
 from datetime import datetime
 
@@ -408,16 +408,25 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
     _header_row(ws, ["מנהל", "מספר עובד", "שם מלא", "בונוס"])
     ws.freeze_panes = "A5"
 
-    for ri, b in enumerate(bonus_data, ds):
-        stripe = _STRIPE if ri % 2 == 0 else _WHITE
-        ws.row_dimensions[ri].height = 22
-        _cell(ws, ri, 1, manager_name,     bg=stripe, align=_CTR)
-        _cell(ws, ri, 2, b["employee_id"], bg=stripe, align=_CTR)
-        _cell(ws, ri, 3, b["name"],        bg=stripe, align=_RGT, bold=True)
-        bg, fg = _bonus_color(b["total"])
-        _cell(ws, ri, 4, b["total"], bg=bg, fg=fg, bold=True, fmt="#,##0 ₪")
+    ri = ds
+    for b in bonus_data:
+        # an approved hourly bonus is paid as its own line; the main row keeps the
+        # rest, so the column total counts it exactly once
+        hourly = b.get("hourly_bonus", 0)
+        lines = [(b["name"], b["total"] - hourly)]
+        if hourly:
+            lines.append((f'{b["name"]} — בונוס שעתי', hourly))
+        for name, amount in lines:
+            stripe = _STRIPE if ri % 2 == 0 else _WHITE
+            ws.row_dimensions[ri].height = 22
+            _cell(ws, ri, 1, manager_name,     bg=stripe, align=_CTR)
+            _cell(ws, ri, 2, b["employee_id"], bg=stripe, align=_CTR)
+            _cell(ws, ri, 3, name,             bg=stripe, align=_RGT, bold=True)
+            bg, fg = _bonus_color(amount)
+            _cell(ws, ri, 4, amount, bg=bg, fg=fg, bold=True, fmt="#,##0 ₪")
+            ri += 1
 
-    mgr_ri = len(bonus_data) + ds
+    mgr_ri = ri
     ws.row_dimensions[mgr_ri].height = 22
     _cell(ws, mgr_ri, 1, "תמי פריד",  bg="E8F0FE", align=_CTR)
     _cell(ws, mgr_ri, 2, 92369,        bg="E8F0FE", align=_CTR)
@@ -440,7 +449,7 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
         "עמלת תיאומים", "תעסוקה %", "שיחות ליום", "בונוס שיחות",
         "שיחות סרק", 'סה"כ שיחות', "אחוז מענה", "% סרק", "בונוס סרק",
         "ציון משוב", "בונוס משוב",
-        f"עסקת פניקס ({ph_client_rate}₪)", "בונוס ליעד צוותי",
+        f"עסקת פניקס ({ph_client_rate}₪)", "בונוס ליעד צוותי", "בונוס שעתי",
         'סה"כ',
     ]
     n2  = len(COLS2)
@@ -484,7 +493,8 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
         ctr_bonus = mtg * center_rate if center_meets else 0
         ph_val    = ph * ph_client_rate
         row_total = (mtg_base + ctr_bonus + b.get("calls_bonus", 0)
-                     + b["idle_bonus"] + b["feedback_bonus"] + ph_val)
+                     + b["idle_bonus"] + b["feedback_bonus"] + ph_val
+                     + b.get("hourly_bonus", 0))
         detail_totals.append(row_total)
 
         _sum_hrs        += hrs
@@ -536,8 +546,9 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
         _bonus_cell(ws2, ri, 17, b["feedback_bonus"], stripe)
         _bonus_cell(ws2, ri, 18, ph_val,         stripe)
         _bonus_cell(ws2, ri, 19, ctr_bonus,      stripe)
+        _bonus_cell(ws2, ri, 20, b.get("hourly_bonus", 0), stripe)
         bg, fg = _bonus_color(row_total)
-        _cell(ws2, ri, 20, f"=G{ri}+J{ri}+O{ri}+Q{ri}+R{ri}+S{ri}",
+        _cell(ws2, ri, 21, f"=G{ri}+J{ri}+O{ri}+Q{ri}+R{ri}+S{ri}+T{ri}",
               bg=bg, fg=fg, bold=True, fmt="#,##0 ₪")
 
     _n2       = len(bonus_data) or 1
@@ -570,11 +581,12 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
         (18, f"=SUM(R{ds2}:R{sr2-1})",      "#,##0 ₪"),
         (19, f"=SUM(S{ds2}:S{sr2-1})",      "#,##0 ₪"),
         (20, f"=SUM(T{ds2}:T{sr2-1})",      "#,##0 ₪"),
+        (21, f"=SUM(U{ds2}:U{sr2-1})",      "#,##0 ₪"),
     ])
     _autofit(ws2, {"A": 20, "B": 11, "C": 12, "D": 12, "E": 12, "F": 14,
                    "G": 16, "H": 12, "I": 12, "J": 14, "K": 14, "L": 14,
                    "M": 12, "N": 10, "O": 14, "P": 12, "Q": 14, "R": 18,
-                   "S": 18, "T": 14})
+                   "S": 18, "T": 13, "U": 14})
     _print_setup(ws2)
 
     # ── 3. סיכום מוקד ────────────────────────────────────────────────────────
@@ -786,6 +798,16 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
          _GOOD_BG if ph_count > 0 else None, _GOOD_FG if ph_count > 0 else None,
          f"=B{r_ph}*{ph_emp_rate}"),
     ]
+    # an approved hourly bonus gets its own line, right above the total
+    hourly = bonus.get("hourly_bonus", 0)
+    r_last = r_ph
+    if hourly:
+        r_last = r_ph + 1
+        gross  = kpi.get("gross_hours", kpi.get("hours", 0))
+        rows.append(
+            (r_last, "בונוס שעתי (באישור ג'וש)",
+             f"{gross:.1f} שעות × ₪{hourly_bonus_rate(kpi.get('employee_id'))}", None,
+             "—", None, None, hourly))
 
     for ri, label, perf, pfmt, target, p_bg, p_fg, bval in rows:
         stripe = _STRIPE if ri % 2 == 0 else _WHITE
@@ -820,7 +842,7 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
                 fg_d = _GOOD_FG if py_ref > 0 else _META_FG
             _cell(ws, ri, 4, bval, bg=bg_d, fg=fg_d, bold=True, fmt="#,##0 ₪")
 
-    total_row = r_ph + 1
+    total_row = r_last + 1
     ws.row_dimensions[total_row].height = 28
     bg, fg = _bonus_color(bonus["total"])
     _summary_row(ws, total_row, ncols, [

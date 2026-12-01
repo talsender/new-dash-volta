@@ -211,6 +211,8 @@ def render():
                     {"רכיב": "בונוס שיחות",     "₪": b.get("calls_bonus", 0), "יחסי": _pro},
                     {"רכיב": "בונוס סרק",        "₪": b["idle_bonus"],      "יחסי": _pro},
                     {"רכיב": "בונוס משוב",       "₪": b["feedback_bonus"],  "יחסי": _pro},
+                    *([{"רכיב": "בונוס שעתי",   "₪": b["hourly_bonus"], "יחסי": "—"}]
+                      if b.get("hourly_bonus") else []),
                     {"רכיב": 'סה"כ',             "₪": b["total"], "יחסי": ""},
                 ],
                 use_container_width=True, hide_index=True,
