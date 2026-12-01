@@ -5,6 +5,10 @@ Volta is billed the agents' bonuses the way it always was — on occupancy —
 and must never learn that the agents themselves are now paid on calls per
 hour. The agents are paid on calls. The difference stays with us.
 
+Volta receives the detail sheet and nothing else. לתשלום is payroll's: it
+pays each agent ₪50 a phoenix deal where Volta pays ₪100, so any sheet built
+on it shows Volta our margin.
+
 The workbook used to be attached to the client email whole, so once the agents
 moved to calls, every calls figure and the target itself went out to Volta.
 The first test below scans every cell the client receives.
@@ -25,7 +29,7 @@ ELINOR, DAVID, MAYAN = 98752, 96186, 98730
 
 # anything that would tell Volta the agents' target changed, or what we keep
 _SECRET = ["שיחות לשעה", "שיחות ליום", "שיחות/שעה", "בונוס שיחות",
-           "בונוס שעתי", "שעות ברוטו", "הפרש", "רווח", "6.5 לשעה"]
+           "בונוס שעתי", "שעות ברוטו", "הפרש", "רווח", "6.5 לשעה", "50₪"]
 
 
 def _settings():
@@ -145,19 +149,24 @@ def test_the_client_workbook_carries_nothing_about_calls_or_our_margin():
     assert leaks == [], f"Volta would see: {leaks[:5]}"
 
 
-def test_the_client_payment_sheet_bills_occupancy_amounts():
-    wb, _, client = _book("client")
-    ws = wb['לתשלום']
-    billed = {ws.cell(r, 2).value: ws.cell(r, 4).value for r in range(5, ws.max_row + 1)
-              if isinstance(ws.cell(r, 2).value, int) and ws.cell(r, 2).value != 92369}
-    assert billed == {c["employee_id"]: c["total"] for c in client}
-
-
-def test_the_client_never_sees_elinors_hourly_line():
+def test_volta_receives_the_detail_sheet_alone():
+    """לתשלום, the per-agent sheets and the summary all carry the agent's ₪50."""
     wb, _, _ = _book("client")
-    ws = wb['לתשלום']
-    elinor_rows = [r for r in range(5, ws.max_row + 1) if ws.cell(r, 2).value == ELINOR]
-    assert len(elinor_rows) == 1
+    assert wb.sheetnames == ["פירוט בונוסים"]
+
+
+def test_every_agent_appears_once_in_voltas_detail():
+    wb, _, client = _book("client")
+    ws = wb['פירוט בונוסים']
+    names = [ws.cell(r, 1).value for r in range(5, ws.max_row)]
+    assert sorted(names) == sorted(c["name"] for c in client)
+
+
+def test_voltas_detail_bills_phoenix_at_the_client_rate():
+    wb, _, _ = _book("client")
+    ws = wb['פירוט בונוסים']
+    hdr = {ws.cell(4, c).value: c for c in range(1, ws.max_column + 1)}
+    assert "עסקת פניקס (100₪)" in hdr
 
 
 def test_the_client_detail_sheet_totals_the_occupancy_bonus():
@@ -168,15 +177,6 @@ def test_the_client_detail_sheet_totals_the_occupancy_bonus():
     from openpyxl.utils import get_column_letter
     total = str(ws.cell(5, hdr['סה"כ']).value)
     assert f"{get_column_letter(hdr['בונוס תעסוקה'])}5" in total
-
-
-def test_the_client_personal_sheets_pay_on_occupancy():
-    wb, _, _ = _book("client")
-    ws = wb['מעיין מנשירוב']
-    label = {str(ws.cell(r, 1).value): r for r in range(1, ws.max_row + 1)}
-    occ_bonus = str(ws.cell(label["אחוז תעסוקה"], 4).value)
-    assert occ_bonus.startswith("=ROUND("), "occupancy must pay in Volta's copy"
-    assert not any("שיחות לשעה" in l for l in label)
 
 
 # ── what stays with us ─────────────────────────────────────────────────────
@@ -214,10 +214,10 @@ def test_every_detail_summary_cell_aggregates_its_own_column(audience):
             assert column_index_from_string(m.group(2)) == c, ws.cell(4, c).value
 
 
-@pytest.mark.parametrize("audience", ["client", "internal"])
-def test_payment_and_summary_sheets_agree(audience):
-    wb, agent, client = _book(audience)
-    data = client if audience == "client" else agent
+def test_payment_and_summary_sheets_agree():
+    """Only our copy has a payment sheet now — it is payroll's."""
+    wb, agent, _ = _book("internal")
+    data = agent
     ws = wb['לתשלום']
     paid = sum(ws.cell(r, 4).value for r in range(5, ws.max_row + 1)
                if isinstance(ws.cell(r, 4).value, (int, float)))

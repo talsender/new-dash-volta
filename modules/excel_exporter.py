@@ -378,10 +378,13 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
                          client_bonus_data: list = None) -> None:
     """The monthly bonus workbook, in one of two copies.
 
-    audience="client" is what Volta is billed against: bonus_data holds the
-    occupancy-based amounts, and nothing in the file measures calls or shows
-    what we keep. "internal" is what the agents are actually paid, on calls,
-    plus a השוואה sheet setting it against client_bonus_data.
+    audience="client" is Volta's copy: the detail sheet alone, billed on
+    occupancy with phoenix at the client rate. Every other sheet is built on
+    what payroll pays the agent — ₪50 a phoenix deal against Volta's ₪100 — so
+    shipping any of them shows Volta our margin.
+
+    "internal" is ours: לתשלום for payroll, paid on calls, the per-agent sheets,
+    and a השוואה sheet setting what Volta pays against client_bonus_data.
     """
     internal       = audience != "client"
     s              = load_settings()["bonus_thresholds"]
@@ -644,14 +647,13 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
     _print_setup(ws3)
 
     # ── 4. Per-agent sheets ───────────────────────────────────────────────────
-    if kpi_data:
+    if internal and kpi_data:
         for k in kpi_data:
             b = next((x for x in bonus_data if x["name"] == k["name"]), None)
             if b is None:
                 continue
             ws_a = wb.create_sheet(k["name"][:31])
-            _populate_agent_sheet(ws_a, k, b, month_label, s, now, center_meets,
-                                  audience=audience)
+            _populate_agent_sheet(ws_a, k, b, month_label, s, now, center_meets)
 
     # ── 5. השוואה — what Volta pays, what we pay, what we keep. Ours alone. ───
     # Volta pays ₪100 a phoenix deal and the agent gets ₪50; Volta is billed the
@@ -741,6 +743,12 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
                        "F": 15, "G": 19, "H": 17, "I": 14})
         _print_setup(ws5)
 
+    if not internal:
+        # payroll's sheets carry the agent's ₪50 a deal; Volta gets the detail alone
+        for name in wb.sheetnames:
+            if name != "פירוט בונוסים":
+                del wb[name]
+
     wb.save(filepath)
 
 
@@ -748,19 +756,10 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
 
 def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
                           month_label: str, s: dict, now: str,
-                          center_meets: bool = False,
-                          audience: str = "internal") -> None:
-    """One agent's sheet.
-
-    audience="client" is Volta's copy: occupancy pays, and nothing measures
-    calls — no gross hours, no calls rate, no hourly line. "internal" is what
-    the agent is actually paid on, and what is emailed to them.
-    """
-    internal    = audience != "client"
+                          center_meets: bool = False) -> None:
+    """One agent's sheet: what they are paid on, and what is emailed to them."""
     occ_good    = s["occupancy_tier_a_pct"] / 100
     occ_warn    = s["occupancy_tier_b_pct"] / 100
-    occ_bon_a   = s.get("occupancy_tier_a_bonus", 300)
-    occ_bon_b   = s.get("occupancy_tier_b_bonus", 200)
     idle_good   = s["idle_tier_a_pct"] / 100
     idle_warn   = s["idle_tier_b_pct"] / 100
     idle_bon_a  = s["idle_tier_a_bonus"]
@@ -802,10 +801,10 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
                         tab_color=_GOLD)
     _header_row(ws, ["מדד", "ביצועים", "יעד", "בונוס (₪)"])
 
-    # Row indices for formula cross-references, assigned in order so either
-    # copy can drop rows without any formula pointing at the wrong one.
+    # Row indices for formula cross-references, assigned in order so a row can
+    # be added or removed without any formula pointing at the wrong one.
     order = ["hrs",    # שעות נטו — לתיאומים/שעה
-             "ghrs",   # שעות ברוטו — לשיחות/שעה          (internal only)
+             "ghrs",   # שעות ברוטו — לשיחות/שעה
              "wd",     # ימים בתפקיד
              "mtg",    # תיאומים
              "mph",    # תיאומים לשעה
@@ -815,24 +814,22 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
              "idlc",   # שיחות סרק
              "ans",    # שיחות שנענו
              "totc",   # סה"כ שיחות
-             "cph",    # שיחות לשעה                        (internal only)
+             "cph",    # שיחות לשעה
              "ansr",   # אחוז מענה
              "idl",    # אחוז סרק
              "fb",     # ציון משוב
              "ph"]     # עסקת פניקס
-    if not internal:
-        order = [k for k in order if k not in ("ghrs", "cph")]
     R = {k: ds + i for i, k in enumerate(order)}
     r_hrs, r_wd, r_mtg, r_mph = R["hrs"], R["wd"], R["mtg"], R["mph"]
     r_mtgb, r_ctr, r_occ, r_idlc = R["mtgb"], R["ctr"], R["occ"], R["idlc"]
     r_ans, r_totc, r_ansr, r_idl = R["ans"], R["totc"], R["ansr"], R["idl"]
     r_fb, r_ph = R["fb"], R["ph"]
-    r_ghrs, r_cph = R.get("ghrs"), R.get("cph")
+    r_ghrs, r_cph = R["ghrs"], R["cph"]
 
     rows = [
-        (r_hrs,  "שעות נטו" if internal else "שעות עבודה",
+        (r_hrs,  "שעות נטו",
          round(kpi.get("hours", 0), 1), "0.0",
-         "ללא הפסקות — לתיאומים/שעה" if internal else "—", None, None, "—"),
+         "ללא הפסקות — לתיאומים/שעה", None, None, "—"),
 
         (r_wd,   "ימים בתפקיד",
          role_days, None,
@@ -860,14 +857,10 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
          _GOOD_FG if center_meets else _BAD_FG,
          f"=B{r_mtg}*{center_rate}*{int(center_meets)}"),
 
-        # Volta is billed on occupancy; the agent is not paid on it
+        # measured and shown; Volta is billed on it, the agent is not paid on it
         (r_occ,  "אחוז תעסוקה",
          occ, "0.0%",
-         "—" if internal else f"≥ {occ_good*100:.0f}%",
-         *_status_color(occ, occ_good, occ_warn, True),
-         "—" if internal else
-         f"=ROUND(IF(B{r_occ}>={occ_good},{occ_bon_a},IF(B{r_occ}>={occ_warn},{occ_bon_b},0))"
-         + wd_mult.format(r_wd) + ",0)"),
+         "—", *_status_color(occ, occ_good, occ_warn, True), "—"),
 
         (r_idlc, "שיחות סרק",
          kpi.get("idle_calls", 0), None,
@@ -905,23 +898,22 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
          _GOOD_BG if ph_count > 0 else None, _GOOD_FG if ph_count > 0 else None,
          f"=B{r_ph}*{ph_emp_rate}"),
     ]
-    if internal:
-        rows += [
-            (r_ghrs, "שעות ברוטו",
-             round(kpi.get("gross_hours", kpi.get("hours", 0)), 1), "0.0",
-             "כולל הפסקות — לשיחות/שעה", None, None, "—"),
+    rows += [
+        (r_ghrs, "שעות ברוטו",
+         round(kpi.get("gross_hours", kpi.get("hours", 0)), 1), "0.0",
+         "כולל הפסקות — לשיחות/שעה", None, None, "—"),
 
-            (r_cph,  "שיחות לשעה",
-             f"=IF(B{r_ghrs}=0,0,B{r_totc}/B{r_ghrs})", "0.00",
-             f"≥ {cph_a} לשעה  ({cph_a * std_day:.1f} ליום)",
-             *_status_color(kpi.get("calls_per_hour", 0), cph_a, cph_c, True),
-             f"=ROUND(IF(B{r_cph}>={cph_a},{cph_a_bon},"
-             f"IF(B{r_cph}>={cph_b},{cph_b_bon},IF(B{r_cph}>={cph_c},{cph_c_bon},0)))"
-             + wd_mult.format(r_wd) + ",0)"),
-        ]
+        (r_cph,  "שיחות לשעה",
+         f"=IF(B{r_ghrs}=0,0,B{r_totc}/B{r_ghrs})", "0.00",
+         f"≥ {cph_a} לשעה  ({cph_a * std_day:.1f} ליום)",
+         *_status_color(kpi.get("calls_per_hour", 0), cph_a, cph_c, True),
+         f"=ROUND(IF(B{r_cph}>={cph_a},{cph_a_bon},"
+         f"IF(B{r_cph}>={cph_b},{cph_b_bon},IF(B{r_cph}>={cph_c},{cph_c_bon},0)))"
+         + wd_mult.format(r_wd) + ",0)"),
+    ]
 
     # an approved hourly bonus gets its own line, right above the total — ours to pay
-    hourly = bonus.get("hourly_bonus", 0) if internal else 0
+    hourly = bonus.get("hourly_bonus", 0)
     r_last = r_ph
     if hourly:
         r_last = r_ph + 1
@@ -955,7 +947,6 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
                     r_mtgb: bonus["meetings_bonus"] - ctr_b,
                     r_ctr:  ctr_b,
                     r_cph:  bonus.get("calls_bonus", 0),
-                    r_occ:  bonus.get("occupancy_bonus", 0),
                     r_idl:  bonus["idle_bonus"],
                     r_fb:   bonus["feedback_bonus"],
                     r_ph:   bonus["phoenix_bonus"],
