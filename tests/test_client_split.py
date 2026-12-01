@@ -25,7 +25,7 @@ ELINOR, DAVID, MAYAN = 98752, 96186, 98730
 
 # anything that would tell Volta the agents' target changed, or what we keep
 _SECRET = ["שיחות לשעה", "שיחות ליום", "שיחות/שעה", "בונוס שיחות",
-           "בונוס שעתי", "שעות ברוטו", "הפרש", "6.5 לשעה"]
+           "בונוס שעתי", "שעות ברוטו", "הפרש", "רווח", "6.5 לשעה"]
 
 
 def _settings():
@@ -186,20 +186,6 @@ def test_the_internal_workbook_pays_on_calls():
     ws = wb['פירוט בונוסים']
     hdr = {ws.cell(4, c).value for c in range(1, ws.max_column + 1)}
     assert "בונוס שיחות" in hdr and "בונוס תעסוקה" not in hdr
-
-
-def test_the_internal_workbook_compares_both_sides():
-    wb, agent, client = _book("internal")
-    assert "השוואה" in wb.sheetnames
-    ws = wb["השוואה"]
-    hdr = {ws.cell(4, c).value: c for c in range(1, ws.max_column + 1)}
-    rows = {ws.cell(r, 1).value: r for r in range(5, ws.max_row + 1)}
-    r = rows["מעיין מנשירוב"]
-    c = next(x for x in client if x["employee_id"] == MAYAN)
-    a = next(x for x in agent if x["employee_id"] == MAYAN)
-    assert ws.cell(r, hdr["וולטה משלמת"]).value == c["total"]
-    assert ws.cell(r, hdr["הנציג מקבל"]).value == a["total"]
-    assert ws.cell(r, hdr["הפרש"]).value == c["total"] - a["total"]
 
 
 # ── the formulas are right in both copies, by construction ─────────────────

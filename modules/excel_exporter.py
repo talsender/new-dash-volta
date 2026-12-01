@@ -653,33 +653,92 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
             _populate_agent_sheet(ws_a, k, b, month_label, s, now, center_meets,
                                   audience=audience)
 
-    # ── 5. השוואה — what Volta pays against what the agent gets. Ours alone. ──
+    # ── 5. השוואה — what Volta pays, what we pay, what we keep. Ours alone. ───
+    # Volta pays ₪100 a phoenix deal and the agent gets ₪50; Volta is billed the
+    # occupancy bonus and the agent is paid the calls bonus; the hourly bonus is
+    # ours alone. Every other component passes straight through.
     if internal and client_bonus_data:
         ws5 = wb.create_sheet("השוואה", 1)
-        ds5 = _init_sheet(ws5, f"וולטה מול נציגים  |  {month_label}", 4,
+        cols5 = ["נציג",
+                 "פניקס — וולטה", "פניקס — נציג", "פניקס — רווח",
+                 "תעסוקה — וולטה", "שיחות — נציג", "תעסוקה/שיחות — רווח",
+                 "בונוס שעתי — עלות", 'סה"כ רווח']
+        ds5 = _init_sheet(ws5, f"וולטה מול נציגים  |  {month_label}", len(cols5),
                           meta=f"פנימי בלבד — לא נשלח ללקוח  |  הופק: {now}",
                           tab_color=_GOLD)
-        _header_row(ws5, ["נציג", "וולטה משלמת", "הנציג מקבל", "הפרש"])
+        _header_row(ws5, cols5)
         ws5.freeze_panes = "A5"
-        billed = {c["employee_id"]: c["total"] for c in client_bonus_data}
+
+        billed = {c["employee_id"]: c for c in client_bonus_data}
+        tot = {"ph_v": 0, "ph_a": 0, "occ": 0, "calls": 0, "hourly": 0, "shared": 0}
         for ri, b in enumerate(bonus_data, ds5):
             stripe = _STRIPE if ri % 2 == 0 else _WHITE
             ws5.row_dimensions[ri].height = 22
-            volta = billed.get(b["employee_id"], 0)
-            _cell(ws5, ri, 1, b["name"],          bg=stripe, align=_RGT, bold=True)
-            _cell(ws5, ri, 2, volta,              bg=stripe, fmt="#,##0 ₪")
-            _cell(ws5, ri, 3, b["total"],         bg=stripe, fmt="#,##0 ₪")
-            gap = volta - b["total"]
-            _cell(ws5, ri, 4, gap, bg=_GOOD_BG if gap >= 0 else _BAD_BG,
-                  fg=_GOOD_FG if gap >= 0 else _BAD_FG, bold=True, fmt="#,##0 ₪")
+            c      = billed.get(b["employee_id"], {})
+            deals  = kpi_map.get(b["name"], {}).get("phoenix", 0)
+            ph_v   = deals * ph_client_rate
+            ph_a   = b.get("phoenix_bonus", 0)
+            occ    = c.get("occupancy_bonus", 0)
+            calls  = b.get("calls_bonus", 0)
+            hourly = b.get("hourly_bonus", 0)
+            shared = b["total"] - calls - ph_a - hourly
+            for key, val in (("ph_v", ph_v), ("ph_a", ph_a), ("occ", occ),
+                             ("calls", calls), ("hourly", hourly), ("shared", shared)):
+                tot[key] += val
+            profit = (ph_v - ph_a) + (occ - calls) - hourly
+
+            _cell(ws5, ri, 1, b["name"], bg=stripe, align=_RGT, bold=True)
+            for ci, val in enumerate((ph_v, ph_a, ph_v - ph_a,
+                                      occ, calls, occ - calls, hourly), 2):
+                _cell(ws5, ri, ci, val, bg=stripe, fmt="#,##0 ₪")
+            _cell(ws5, ri, 9, profit, bg=_GOOD_BG if profit >= 0 else _BAD_BG,
+                  fg=_GOOD_FG if profit >= 0 else _BAD_FG, bold=True, fmt="#,##0 ₪")
+
         sr5 = len(bonus_data) + ds5
-        _summary_row(ws5, sr5, 4, [
+        _summary_row(ws5, sr5, len(cols5),
+                     [(1, 'סה"כ')] + [(ci, f"=SUM({get_column_letter(ci)}{ds5}:"
+                                           f"{get_column_letter(ci)}{sr5-1})", "#,##0 ₪")
+                                      for ci in range(2, len(cols5) + 1)])
+
+        # ── the whole month, by component ──────────────────────────────────
+        hr = sr5 + 2
+        for ci, label in enumerate(["רכיב", "וולטה משלמת", "אנחנו משלמים", "רווח"], 1):
+            cell = ws5.cell(hr, ci, label)
+            cell.fill = _fill(_NAVY); cell.font = _font(_GOLD, bold=True, size=11)
+            cell.alignment = _CTR; cell.border = _B_HDR
+        ws5.row_dimensions[hr].height = 26
+
+        lines = [
+            ("פניקס",            tot["ph_v"],   tot["ph_a"]),
+            ("תעסוקה / שיחות",   tot["occ"],    tot["calls"]),
+            ("בונוס שעתי",       0,             tot["hourly"]),
+            ("שאר הבונוסים",     tot["shared"], tot["shared"]),
+            ("בונוס מנהל",       manager_bonus, manager_bonus),
+        ]
+        for ri, (label, volta, ours) in enumerate(lines, hr + 1):
+            stripe = _STRIPE if ri % 2 == 0 else _WHITE
+            ws5.row_dimensions[ri].height = 22
+            _cell(ws5, ri, 1, label, bg=stripe, align=_RGT, bold=True)
+            _cell(ws5, ri, 2, volta, bg=stripe, fmt="#,##0 ₪")
+            _cell(ws5, ri, 3, ours,  bg=stripe, fmt="#,##0 ₪")
+            gap = volta - ours
+            _cell(ws5, ri, 4, gap, bg=_GOOD_BG if gap > 0 else _BAD_BG if gap < 0 else stripe,
+                  fg=_GOOD_FG if gap > 0 else _BAD_FG if gap < 0 else None,
+                  bold=True, fmt="#,##0 ₪")
+        volta_all = sum(v for _, v, _ in lines)
+        ours_all  = sum(o for _, _, o in lines)
+        _summary_row(ws5, hr + 1 + len(lines), 4, [
             (1, 'סה"כ'),
-            (2, f"=SUM(B{ds5}:B{sr5-1})", "#,##0 ₪"),
-            (3, f"=SUM(C{ds5}:C{sr5-1})", "#,##0 ₪"),
-            (4, f"=SUM(D{ds5}:D{sr5-1})", "#,##0 ₪"),
+            (2, volta_all, "#,##0 ₪"),
+            (3, ours_all, "#,##0 ₪"),
+            (4, volta_all - ours_all, "#,##0 ₪"),
         ])
-        _autofit(ws5, {"A": 22, "B": 16, "C": 16, "D": 14})
+        ws5.cell(hr + 2 + len(lines), 1,
+                 "שאר הבונוסים: עמלת תיאומים, יעד צוותי, סרק ומשוב — זהים בשני הצדדים"
+                 ).font = _font(_META_FG, size=9)
+
+        _autofit(ws5, {"A": 24, "B": 15, "C": 15, "D": 14, "E": 15,
+                       "F": 15, "G": 19, "H": 17, "I": 14})
         _print_setup(ws5)
 
     wb.save(filepath)
