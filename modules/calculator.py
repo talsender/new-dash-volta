@@ -125,6 +125,16 @@ def calculate_calls_bonus(calls_per_hour: float, settings: dict) -> float:
     return 0
 
 
+def calculate_occupancy_bonus(occupancy_pct: float, settings: dict) -> float:
+    """Tiered on occupancy — what Volta has always been billed for each agent."""
+    t = settings["bonus_thresholds"]
+    if occupancy_pct >= t.get("occupancy_tier_a_pct", 35) / 100:
+        return t.get("occupancy_tier_a_bonus", 300)
+    if occupancy_pct >= t.get("occupancy_tier_b_pct", 30) / 100:
+        return t.get("occupancy_tier_b_bonus", 200)
+    return 0
+
+
 def calculate_idle_bonus(idle_pct: float) -> float:
     if idle_pct <= 0.02:
         return 150
@@ -143,20 +153,15 @@ def calculate_feedback_bonus(score) -> float:
     return 0
 
 
-def calculate_agent_bonus(kpi: dict, center_meets: bool, settings: dict,
-                          role_factor: float = 1.0) -> dict:
-    """Bonus breakdown for one agent.
+def _bonus_breakdown(kpi: dict, center_meets: bool, settings: dict,
+                     role_factor: float, key: str, amount: float) -> dict:
+    """Everything the two bonuses share, around the one component that differs.
 
-    The agent is paid on calls per day, not on occupancy: occupancy sat above
-    its threshold for everyone, so it paid the same to whoever dialled least.
-    Occupancy is still measured and reported — it is what the client sees — it
-    just no longer earns anything here.
-
-    role_factor prorates only the fixed monthly sums (calls, idle, feedback).
-    The per-unit components — the meetings commission, the team target bonus
-    folded into it, and phoenix — already scale with what the agent produced,
-    so cutting them again would penalise the same absence twice. A factor of
-    1.0 reproduces the untouched calculation exactly.
+    role_factor prorates only the fixed monthly sums (the differing component,
+    idle, feedback). The per-unit components — the meetings commission, the team
+    target bonus folded into it, and phoenix — already scale with what the agent
+    produced, so cutting them again would penalise the same absence twice. A
+    factor of 1.0 reproduces the untouched calculation exactly.
 
     meetings_bonus keeps its original meaning and still includes the team
     target bonus; center_bonus reports that part on its own, for display.
@@ -164,13 +169,36 @@ def calculate_agent_bonus(kpi: dict, center_meets: bool, settings: dict,
     t = settings["bonus_thresholds"]
     m = calculate_meetings_bonus(kpi["meetings"], kpi["individual_rate"], center_meets)
     ctr = kpi["meetings"] if center_meets else 0
-    c = round(calculate_calls_bonus(kpi.get("calls_per_hour", 0), settings) * role_factor)
+    x = round(amount * role_factor)
     i = round(calculate_idle_bonus(kpi["idle_pct"]) * role_factor)
     fb = round(calculate_feedback_bonus(kpi.get("feedback_score")) * role_factor)
     ph = kpi["phoenix"] * t["phoenix_employee_rate"]
-    return {"meetings_bonus": m, "center_bonus": ctr,
-            "calls_bonus": c, "idle_bonus": i,
-            "feedback_bonus": fb, "phoenix_bonus": ph, "total": m + c + i + fb + ph}
+    return {"meetings_bonus": m, "center_bonus": ctr, key: x, "idle_bonus": i,
+            "feedback_bonus": fb, "phoenix_bonus": ph, "total": m + x + i + fb + ph}
+
+
+def calculate_agent_bonus(kpi: dict, center_meets: bool, settings: dict,
+                          role_factor: float = 1.0) -> dict:
+    """What the agent is paid: on calls per hour, not on occupancy.
+
+    Occupancy sat above its threshold for everyone, so it paid the same to
+    whoever dialled least. It is still measured and still billed to Volta — see
+    calculate_client_bonus — it just no longer earns the agent anything.
+    """
+    calls = calculate_calls_bonus(kpi.get("calls_per_hour", 0), settings)
+    return _bonus_breakdown(kpi, center_meets, settings, role_factor, "calls_bonus", calls)
+
+
+def calculate_client_bonus(kpi: dict, center_meets: bool, settings: dict,
+                           role_factor: float = 1.0) -> dict:
+    """What Volta is billed for the same agent: on occupancy, as it always was.
+
+    Volta does not know the agents moved to a calls target, so its figure is
+    computed the old way. The gap between this and calculate_agent_bonus stays
+    with us and appears only in the internal workbook.
+    """
+    occ = calculate_occupancy_bonus(kpi.get("occupancy_pct", 0), settings)
+    return _bonus_breakdown(kpi, center_meets, settings, role_factor, "occupancy_bonus", occ)
 
 
 def calculate_manager_bonus(center_rate: float, settings: dict) -> float:

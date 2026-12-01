@@ -8,7 +8,8 @@ from modules.calculator import (calculate_work_hours, calculate_meetings_per_hou
                                  calculate_calls_per_hour, calls_per_standard_day,
                                  calculate_gross_work_hours, calculate_hourly_bonus,
                                  calculate_center_rate,
-                                 calculate_agent_bonus, calculate_manager_bonus)
+                                 calculate_agent_bonus, calculate_client_bonus,
+                                 calculate_manager_bonus)
 
 _HEB_MONTHS = {
     "ינואר": "01", "פברואר": "02", "מרץ": "03", "אפריל": "04",
@@ -220,7 +221,7 @@ def compute_month(att_file, vc_file, fb_file, manual, agents, settings, month_la
     center_rate  = calculate_center_rate([{"hours": k["hours"], "meetings": k["meetings"]} for k in kpi_data])
     center_meets = center_rate >= t["meetings_per_hour_tier_a"]
 
-    bonus_data = []
+    bonus_data, client_bonus_data = [], []
     for k in kpi_data:
         kpi_in = {"meetings": k["meetings"], "individual_rate": k["meetings_per_hour"],
                   "occupancy_pct": k["occupancy_pct"], "idle_pct": k["idle_pct"],
@@ -234,6 +235,11 @@ def compute_month(att_file, vc_file, fb_file, manual, agents, settings, month_la
         b["total"] += hourly      # "total" is what the agent is paid, so it carries it
         bonus_data.append({"name": k["name"], "employee_id": k["employee_id"],
                            "role_days": k.get("role_days", month_days), **b})
+        # what Volta is billed for the same agent — occupancy, never the hourly line
+        cb = calculate_client_bonus(kpi_in, center_meets, settings,
+                                    role_factor=k.get("role_factor", 1.0))
+        client_bonus_data.append({"name": k["name"], "employee_id": k["employee_id"],
+                                  "role_days": k.get("role_days", month_days), **cb})
 
     manager_bonus = calculate_manager_bonus(center_rate, settings)
     total_phoenix = sum(k["phoenix"] for k in kpi_data)
@@ -247,6 +253,7 @@ def compute_month(att_file, vc_file, fb_file, manual, agents, settings, month_la
     return {
         "kpi_data":      kpi_data,
         "bonus_data":    bonus_data,
+        "client_bonus_data": client_bonus_data,
         "center_rate":   center_rate,
         "center_meets":  center_meets,
         "manager_bonus": manager_bonus,
@@ -284,6 +291,7 @@ def build_snapshot(res, month_label):
         "avg_occupancy_pct":    sum(k["occupancy_pct"] for k in kpi_data) / n,
         "avg_idle_pct":         sum(k["idle_pct"] for k in kpi_data) / n,
         "total_agent_bonus":    sum(b["total"] for b in bonus_data),
+        "total_client_bonus":   sum(b["total"] for b in res.get("client_bonus_data", [])),
         "days_in_month":        month_days,
         # Per-agent breakdown
         "agents": [{

@@ -373,8 +373,17 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
                          kpi_data: list = None,
                          manager_bonus: float = 0,
                          manager_name: str = "טל סנדר",
-                         center_meets: bool = False) -> None:
+                         center_meets: bool = False,
+                         audience: str = "internal",
+                         client_bonus_data: list = None) -> None:
+    """The monthly bonus workbook, in one of two copies.
 
+    audience="client" is what Volta is billed against: bonus_data holds the
+    occupancy-based amounts, and nothing in the file measures calls or shows
+    what we keep. "internal" is what the agents are actually paid, on calls,
+    plus a השוואה sheet setting it against client_bonus_data.
+    """
+    internal       = audience != "client"
     s              = load_settings()["bonus_thresholds"]
     occ_good       = s["occupancy_tier_a_pct"] / 100
     occ_warn       = s["occupancy_tier_b_pct"] / 100
@@ -441,152 +450,149 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
     _autofit(ws, {"A": 18, "B": 14, "C": 22, "D": 18})
     _print_setup(ws)
 
-    # ── 2. פירוט בונוסים — 15 cols, phoenix @ 100 ₪ ─────────────────────────
-    ws2 = wb.create_sheet("פירוט בונוסים")
-    COLS2 = [
-        "שם נציג", "שעות נטו", "שעות ברוטו",
-        "ימים בתפקיד", "תיאומים", "תיאומים/שעה",
-        "עמלת תיאומים", "תעסוקה %", "שיחות ליום", "בונוס שיחות",
-        "שיחות סרק", 'סה"כ שיחות', "אחוז מענה", "% סרק", "בונוס סרק",
-        "ציון משוב", "בונוס משוב",
-        f"עסקת פניקס ({ph_client_rate}₪)", "בונוס ליעד צוותי", "בונוס שעתי",
-        'סה"כ',
+    # ── 2. פירוט בונוסים ─────────────────────────────────────────────────────
+    # Built from a column list: Volta's copy and ours carry different columns, and
+    # every formula is written from where its columns actually landed, so neither
+    # copy depends on letters typed by hand.
+    #   key            header                                fmt        bonus?
+    spec = [
+        ("name",        "שם נציג",                           None,      False),
+        ("net",         "שעות נטו" if internal else "שעות",  "0.0",     False),
+        ("gross",       "שעות ברוטו",                        "0.0",     False),
+        ("role_days",   "ימים בתפקיד",                       None,      False),
+        ("meetings",    "תיאומים",                           None,      False),
+        ("mph",         "תיאומים/שעה",                       "0.00",    False),
+        ("mtg_comm",    "עמלת תיאומים",                      "#,##0 ₪", True),
+        ("occ",         "תעסוקה %",                          "0.0%",    False),
+        ("occ_bonus",   "בונוס תעסוקה",                      "#,##0 ₪", True),
+        ("calls_day",   "שיחות ליום",                        "0.0",     False),
+        ("calls_bonus", "בונוס שיחות",                       "#,##0 ₪", True),
+        ("idle_calls",  "שיחות סרק",                         None,      False),
+        ("total_calls", 'סה"כ שיחות',                        "#,##0",   False),
+        ("answer",      "אחוז מענה",                         "0.0%",    False),
+        ("idle_pct",    "% סרק",                             "0.00%",   False),
+        ("idle_bonus",  "בונוס סרק",                         "#,##0 ₪", True),
+        ("fb",          "ציון משוב",                         "0.0",     False),
+        ("fb_bonus",    "בונוס משוב",                        "#,##0 ₪", True),
+        ("phoenix",     f"עסקת פניקס ({ph_client_rate}₪)",   "#,##0 ₪", True),
+        ("ctr",         "בונוס ליעד צוותי",                  "#,##0 ₪", True),
+        ("hourly",      "בונוס שעתי",                        "#,##0 ₪", True),
+        ("total",       'סה"כ',                              "#,##0 ₪", False),
     ]
-    n2  = len(COLS2)
+    ours_only   = {"gross", "calls_day", "calls_bonus", "hourly"}
+    voltas_only = {"occ_bonus"}
+    spec = [c for c in spec
+            if (internal or c[0] not in ours_only) and (not internal or c[0] not in voltas_only)]
+    col = {key: i for i, (key, *_) in enumerate(spec, 1)}
+    L   = {key: get_column_letter(i) for key, i in col.items()}
+    fmt = {key: f for key, _, f, _ in spec}
+    bonus_keys = [key for key, _, _, is_bonus in spec if is_bonus]
+
+    ws2 = wb.create_sheet("פירוט בונוסים")
+    n2  = len(spec)
     cm  = "✅ מוקד עמד ביעד" if center_meets else "❌ מוקד לא עמד ביעד"
     ds2 = _init_sheet(ws2, f"פירוט בונוסים  |  {month_label}", n2,
                       meta=f"הופק: {now}  |  {cm}  |  נציגים: {len(bonus_data)}",
                       tab_color="1B5FAA")
-    _header_row(ws2, COLS2)
+    _header_row(ws2, [h for _, h, _, _ in spec])
     ws2.freeze_panes = "A5"
 
-    detail_totals   = []
-    _sum_hrs        = 0.0
-    _sum_mtg        = 0
-    _sum_mtg_base   = 0.0
-    _sum_calls_bonus = 0.0
-    _sum_idle_calls = 0
-    _sum_calls      = 0
-    _sum_answered   = 0
-    _sum_idle_bonus = 0.0
-    _sum_fb_bonus   = 0.0
-    _sum_ph_val     = 0.0
-    _sum_ctr_bonus  = 0.0
-    _sum_occ        = 0.0
-    _sum_idle       = 0.0
-    _fb_scores      = []
+    _sum_calls, _sum_answered, _fb_scores = 0, 0, []
 
     for ri, b in enumerate(bonus_data, ds2):
         stripe = _STRIPE if ri % 2 == 0 else _WHITE
         ws2.row_dimensions[ri].height = 22
-        k    = kpi_map.get(b["name"], {})
-        mph  = k.get("meetings_per_hour", 0)
-        occ  = k.get("occupancy_pct", 0)
-        idl  = k.get("idle_pct", 0)
-        mtg  = k.get("meetings", 0)
-        ph   = k.get("phoenix", 0)
-        fs   = k.get("feedback_score")
-        hrs  = round(k.get("hours", 0), 1)
+        k   = kpi_map.get(b["name"], {})
+        mph = k.get("meetings_per_hour", 0)
+        occ = k.get("occupancy_pct", 0)
+        idl = k.get("idle_pct", 0)
+        mtg = k.get("meetings", 0)
+        fs  = k.get("feedback_score")
+        tc  = k.get("total_calls", k.get("answered_calls", 0))
 
-        base_r    = rate_a if mph >= mph_good else rate_b
-        mtg_base  = mtg * base_r
+        mtg_base  = mtg * (rate_a if mph >= mph_good else rate_b)
         ctr_bonus = mtg * center_rate if center_meets else 0
-        ph_val    = ph * ph_client_rate
-        row_total = (mtg_base + ctr_bonus + b.get("calls_bonus", 0)
-                     + b["idle_bonus"] + b["feedback_bonus"] + ph_val
-                     + b.get("hourly_bonus", 0))
-        detail_totals.append(row_total)
+        amounts = {"mtg_comm": mtg_base, "occ_bonus": b.get("occupancy_bonus", 0),
+                   "calls_bonus": b.get("calls_bonus", 0), "idle_bonus": b["idle_bonus"],
+                   "fb_bonus": b["feedback_bonus"],
+                   "phoenix": k.get("phoenix", 0) * ph_client_rate,
+                   "ctr": ctr_bonus, "hourly": b.get("hourly_bonus", 0)}
 
-        _sum_hrs        += hrs
-        _sum_mtg        += mtg
-        _sum_mtg_base   += mtg_base
-        _sum_calls_bonus += b.get("calls_bonus", 0)
-        _sum_idle_calls += k.get("idle_calls", 0)
-        _sum_calls      += k.get("total_calls", k.get("answered_calls", 0))
-        _sum_answered   += k.get("answered_calls", 0)
-        _sum_idle_bonus += b["idle_bonus"]
-        _sum_fb_bonus   += b["feedback_bonus"]
-        _sum_ph_val     += ph_val
-        _sum_ctr_bonus  += ctr_bonus
-        _sum_occ        += occ
-        _sum_idle       += idl
+        _sum_calls    += tc
+        _sum_answered += k.get("answered_calls", 0)
         if fs is not None:
             _fb_scores.append(fs)
 
-        tc = k.get("total_calls", k.get("answered_calls", 0))
-
-        wd = b.get("role_days", k.get("role_days", month_days))
-
-        _cell(ws2, ri,  1, b["name"],          bg=stripe, align=_RGT, bold=True)
-        _cell(ws2, ri,  2, hrs,                 bg=stripe, fmt="0.0")
-        _cell(ws2, ri,  3, round(k.get("gross_hours", k.get("hours", 0)), 1),
-              bg=stripe, fmt="0.0")
-        _cell(ws2, ri,  4, wd,                  bg=stripe)
-        _cell(ws2, ri,  5, mtg,                 bg=stripe)
-        bg, fg = _status_color(mph, mph_good, mph_warn, True)
-        _cell(ws2, ri,  6, f"=E{ri}/B{ri}",   bg=bg, fg=fg, fmt="0.00")
-        bg5 = _GOOD_BG if mtg_base > 0 else stripe
-        fg5 = _GOOD_FG if mtg_base > 0 else _META_FG
-        _cell(ws2, ri,  7, f"=IF(F{ri}>={mph_good},E{ri}*{rate_a},E{ri}*{rate_b})",
-              bg=bg5, fg=fg5, fmt="#,##0 ₪")
-        bg, fg = _status_color(occ, occ_good, occ_warn, True)
-        _cell(ws2, ri,  8, occ,                 bg=bg, fg=fg, fmt="0.0%")
-        bg, fg = _status_color(k.get("calls_per_hour", 0.0), cph_good, cph_warn, True)
-        _cell(ws2, ri,  9, k.get("calls_per_day", 0.0), bg=bg, fg=fg, fmt="0.0")
-        _bonus_cell(ws2, ri, 10, b.get("calls_bonus", 0), stripe)
-        _cell(ws2, ri, 11, k.get("idle_calls", 0), bg=stripe)
-        _cell(ws2, ri, 12, tc,                  bg=stripe, fmt="#,##0")
-        _cell(ws2, ri, 13, _answer_rate(k),     bg=stripe, fmt="0.0%")
-        bg, fg = _status_color(idl, idle_good, idle_warn, False)
-        _cell(ws2, ri, 14, idl,                 bg=bg, fg=fg, fmt="0.00%")
-        _bonus_cell(ws2, ri, 15, b["idle_bonus"], stripe)
-        fb_bg = _GOOD_BG if fs and fs >= 8.5 else _WARN_BG if fs and fs >= 8.0 else stripe
-        _cell(ws2, ri, 16, fs if fs is not None else "—",
-              bg=fb_bg, fmt="0.0" if fs else None)
-        _bonus_cell(ws2, ri, 17, b["feedback_bonus"], stripe)
-        _bonus_cell(ws2, ri, 18, ph_val,         stripe)
-        _bonus_cell(ws2, ri, 19, ctr_bonus,      stripe)
-        _bonus_cell(ws2, ri, 20, b.get("hourly_bonus", 0), stripe)
-        bg, fg = _bonus_color(row_total)
-        _cell(ws2, ri, 21, f"=G{ri}+J{ri}+O{ri}+Q{ri}+R{ri}+S{ri}+T{ri}",
-              bg=bg, fg=fg, bold=True, fmt="#,##0 ₪")
-
-    _n2       = len(bonus_data) or 1
-    _avg_occ  = _sum_occ  / _n2
-    _avg_idle = _sum_idle / _n2
-    _avg_fb   = sum(_fb_scores) / len(_fb_scores) if _fb_scores else None
-    _cmph     = _sum_mtg / _sum_hrs if _sum_hrs else 0
-    _center_answer_rate = calculate_answer_rate(_sum_answered, _sum_calls)
+        values = {
+            "name":        b["name"],
+            "net":         round(k.get("hours", 0), 1),
+            "gross":       round(k.get("gross_hours", k.get("hours", 0)), 1),
+            "role_days":   b.get("role_days", k.get("role_days", month_days)),
+            "meetings":    mtg,
+            "mph":         f"={L['meetings']}{ri}/{L['net']}{ri}",
+            "mtg_comm":    (f"=IF({L['mph']}{ri}>={mph_good},"
+                            f"{L['meetings']}{ri}*{rate_a},{L['meetings']}{ri}*{rate_b})"),
+            "occ":         occ,
+            "calls_day":   k.get("calls_per_day", 0.0),
+            "idle_calls":  k.get("idle_calls", 0),
+            "total_calls": tc,
+            "answer":      _answer_rate(k),
+            "idle_pct":    idl,
+            "fb":          fs if fs is not None else "—",
+            "total":       "=" + "+".join(f"{L[key]}{ri}" for key in bonus_keys),
+        }
+        for key, c in col.items():
+            if key in amounts and key != "mtg_comm":
+                _bonus_cell(ws2, ri, c, amounts[key], stripe)
+                continue
+            bg, fg, bold, align = stripe, None, False, None
+            if key == "name":
+                bold, align = True, _RGT
+            elif key == "mph":
+                bg, fg = _status_color(mph, mph_good, mph_warn, True)
+            elif key == "mtg_comm":
+                bg, fg = (_GOOD_BG, _GOOD_FG) if mtg_base > 0 else (stripe, _META_FG)
+            elif key == "occ":
+                bg, fg = _status_color(occ, occ_good, occ_warn, True)
+            elif key == "calls_day":
+                bg, fg = _status_color(k.get("calls_per_hour", 0.0), cph_good, cph_warn, True)
+            elif key == "idle_pct":
+                bg, fg = _status_color(idl, idle_good, idle_warn, False)
+            elif key == "fb":
+                bg = _GOOD_BG if fs and fs >= 8.5 else _WARN_BG if fs and fs >= 8.0 else stripe
+            elif key == "total":
+                bg, fg = _bonus_color(sum(amounts[x] for x in bonus_keys))
+                bold = True
+            _cell(ws2, ri, c, values[key], bg=bg, fg=fg, bold=bold, align=align,
+                  fmt=None if (key == "fb" and fs is None) else fmt[key])
 
     sr2 = len(bonus_data) + ds2
-    _summary_row(ws2, sr2, n2, [
-        (1,  'סה"כ'),
-        (2,  f"=SUM(B{ds2}:B{sr2-1})",     "0.0"),
-        (3,  f"=SUM(C{ds2}:C{sr2-1})",     "0.0"),
-        (4,  f"=SUM(D{ds2}:D{sr2-1})"),
-        (5,  f"=SUM(E{ds2}:E{sr2-1})"),
-        (6,  f"=E{sr2}/B{sr2}",             "0.00"),
-        (7,  f"=SUM(G{ds2}:G{sr2-1})",      "#,##0 ₪"),
-        (8,  f"=AVERAGE(H{ds2}:H{sr2-1})",  "0.0%"),
-        (9,  f"=AVERAGE(I{ds2}:I{sr2-1})",  "0.0"),
-        (10, f"=SUM(J{ds2}:J{sr2-1})",      "#,##0 ₪"),
-        (11, f"=SUM(K{ds2}:K{sr2-1})"),
-        (12, f"=SUM(L{ds2}:L{sr2-1})"),
-        (13, _center_answer_rate,           "0.0%"),
-        (14, f"=AVERAGE(N{ds2}:N{sr2-1})",  "0.00%"),
-        (15, f"=SUM(O{ds2}:O{sr2-1})",      "#,##0 ₪"),
-        (16, round(_avg_fb, 1) if _avg_fb is not None else "—",
-             "0.0" if _avg_fb is not None else None),
-        (17, f"=SUM(Q{ds2}:Q{sr2-1})",      "#,##0 ₪"),
-        (18, f"=SUM(R{ds2}:R{sr2-1})",      "#,##0 ₪"),
-        (19, f"=SUM(S{ds2}:S{sr2-1})",      "#,##0 ₪"),
-        (20, f"=SUM(T{ds2}:T{sr2-1})",      "#,##0 ₪"),
-        (21, f"=SUM(U{ds2}:U{sr2-1})",      "#,##0 ₪"),
-    ])
-    _autofit(ws2, {"A": 20, "B": 11, "C": 12, "D": 12, "E": 12, "F": 14,
-                   "G": 16, "H": 12, "I": 12, "J": 14, "K": 14, "L": 14,
-                   "M": 12, "N": 10, "O": 14, "P": 12, "Q": 14, "R": 18,
-                   "S": 18, "T": 13, "U": 14})
+    first, last = ds2, sr2 - 1
+    cells = [(col["name"], 'סה"כ')]
+    for key in col:
+        if key == "name":
+            continue
+        if key == "mph":
+            cells.append((col[key], f"={L['meetings']}{sr2}/{L['net']}{sr2}", fmt[key]))
+        elif key == "answer":
+            cells.append((col[key], calculate_answer_rate(_sum_answered, _sum_calls), fmt[key]))
+        elif key == "fb":
+            avg = round(sum(_fb_scores) / len(_fb_scores), 1) if _fb_scores else None
+            cells.append((col[key], avg, fmt[key]) if avg is not None else (col[key], "—"))
+        elif key in ("occ", "calls_day", "idle_pct"):
+            cells.append((col[key], f"=AVERAGE({L[key]}{first}:{L[key]}{last})", fmt[key]))
+        elif fmt[key]:
+            cells.append((col[key], f"=SUM({L[key]}{first}:{L[key]}{last})", fmt[key]))
+        else:
+            cells.append((col[key], f"=SUM({L[key]}{first}:{L[key]}{last})"))
+    _summary_row(ws2, sr2, n2, cells)
+
+    widths = {"name": 20, "net": 11, "gross": 12, "role_days": 12, "meetings": 12,
+              "mph": 14, "mtg_comm": 16, "occ": 12, "occ_bonus": 14, "calls_day": 12,
+              "calls_bonus": 14, "idle_calls": 14, "total_calls": 14, "answer": 12,
+              "idle_pct": 10, "idle_bonus": 14, "fb": 12, "fb_bonus": 14,
+              "phoenix": 18, "ctr": 18, "hourly": 13, "total": 14}
+    _autofit(ws2, {L[key]: widths[key] for key in col})
     _print_setup(ws2)
 
     # ── 3. סיכום מוקד ────────────────────────────────────────────────────────
@@ -644,7 +650,37 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
             if b is None:
                 continue
             ws_a = wb.create_sheet(k["name"][:31])
-            _populate_agent_sheet(ws_a, k, b, month_label, s, now, center_meets)
+            _populate_agent_sheet(ws_a, k, b, month_label, s, now, center_meets,
+                                  audience=audience)
+
+    # ── 5. השוואה — what Volta pays against what the agent gets. Ours alone. ──
+    if internal and client_bonus_data:
+        ws5 = wb.create_sheet("השוואה", 1)
+        ds5 = _init_sheet(ws5, f"וולטה מול נציגים  |  {month_label}", 4,
+                          meta=f"פנימי בלבד — לא נשלח ללקוח  |  הופק: {now}",
+                          tab_color=_GOLD)
+        _header_row(ws5, ["נציג", "וולטה משלמת", "הנציג מקבל", "הפרש"])
+        ws5.freeze_panes = "A5"
+        billed = {c["employee_id"]: c["total"] for c in client_bonus_data}
+        for ri, b in enumerate(bonus_data, ds5):
+            stripe = _STRIPE if ri % 2 == 0 else _WHITE
+            ws5.row_dimensions[ri].height = 22
+            volta = billed.get(b["employee_id"], 0)
+            _cell(ws5, ri, 1, b["name"],          bg=stripe, align=_RGT, bold=True)
+            _cell(ws5, ri, 2, volta,              bg=stripe, fmt="#,##0 ₪")
+            _cell(ws5, ri, 3, b["total"],         bg=stripe, fmt="#,##0 ₪")
+            gap = volta - b["total"]
+            _cell(ws5, ri, 4, gap, bg=_GOOD_BG if gap >= 0 else _BAD_BG,
+                  fg=_GOOD_FG if gap >= 0 else _BAD_FG, bold=True, fmt="#,##0 ₪")
+        sr5 = len(bonus_data) + ds5
+        _summary_row(ws5, sr5, 4, [
+            (1, 'סה"כ'),
+            (2, f"=SUM(B{ds5}:B{sr5-1})", "#,##0 ₪"),
+            (3, f"=SUM(C{ds5}:C{sr5-1})", "#,##0 ₪"),
+            (4, f"=SUM(D{ds5}:D{sr5-1})", "#,##0 ₪"),
+        ])
+        _autofit(ws5, {"A": 22, "B": 16, "C": 16, "D": 14})
+        _print_setup(ws5)
 
     wb.save(filepath)
 
@@ -653,9 +689,19 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
 
 def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
                           month_label: str, s: dict, now: str,
-                          center_meets: bool = False) -> None:
+                          center_meets: bool = False,
+                          audience: str = "internal") -> None:
+    """One agent's sheet.
+
+    audience="client" is Volta's copy: occupancy pays, and nothing measures
+    calls — no gross hours, no calls rate, no hourly line. "internal" is what
+    the agent is actually paid on, and what is emailed to them.
+    """
+    internal    = audience != "client"
     occ_good    = s["occupancy_tier_a_pct"] / 100
     occ_warn    = s["occupancy_tier_b_pct"] / 100
+    occ_bon_a   = s.get("occupancy_tier_a_bonus", 300)
+    occ_bon_b   = s.get("occupancy_tier_b_bonus", 200)
     idle_good   = s["idle_tier_a_pct"] / 100
     idle_warn   = s["idle_tier_b_pct"] / 100
     idle_bon_a  = s["idle_tier_a_bonus"]
@@ -697,32 +743,37 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
                         tab_color=_GOLD)
     _header_row(ws, ["מדד", "ביצועים", "יעד", "בונוס (₪)"])
 
-    # Pre-compute row indices for formula cross-references
-    r_hrs    = ds        # שעות נטו — לתיאומים/שעה
-    r_ghrs   = ds + 1   # שעות ברוטו — לשיחות/שעה
-    r_wd     = ds + 2   # ימים בתפקיד
-    r_mtg    = ds + 3   # תיאומים
-    r_mph    = ds + 4   # תיאומים לשעה
-    r_mtgb   = ds + 5   # עמלת תיאומים
-    r_ctr    = ds + 6   # בונוס ליעד צוותי
-    r_occ    = ds + 7   # אחוז תעסוקה
-    r_idlc   = ds + 8   # שיחות סרק
-    r_ans    = ds + 9   # שיחות שנענו
-    r_totc   = ds + 10  # סה"כ שיחות
-    r_cph    = ds + 11  # שיחות לשעה
-    r_ansr   = ds + 12  # אחוז מענה
-    r_idl    = ds + 13  # אחוז סרק
-    r_fb     = ds + 14  # ציון משוב
-    r_ph     = ds + 15  # עסקת פניקס
+    # Row indices for formula cross-references, assigned in order so either
+    # copy can drop rows without any formula pointing at the wrong one.
+    order = ["hrs",    # שעות נטו — לתיאומים/שעה
+             "ghrs",   # שעות ברוטו — לשיחות/שעה          (internal only)
+             "wd",     # ימים בתפקיד
+             "mtg",    # תיאומים
+             "mph",    # תיאומים לשעה
+             "mtgb",   # עמלת תיאומים
+             "ctr",    # בונוס ליעד צוותי
+             "occ",    # אחוז תעסוקה
+             "idlc",   # שיחות סרק
+             "ans",    # שיחות שנענו
+             "totc",   # סה"כ שיחות
+             "cph",    # שיחות לשעה                        (internal only)
+             "ansr",   # אחוז מענה
+             "idl",    # אחוז סרק
+             "fb",     # ציון משוב
+             "ph"]     # עסקת פניקס
+    if not internal:
+        order = [k for k in order if k not in ("ghrs", "cph")]
+    R = {k: ds + i for i, k in enumerate(order)}
+    r_hrs, r_wd, r_mtg, r_mph = R["hrs"], R["wd"], R["mtg"], R["mph"]
+    r_mtgb, r_ctr, r_occ, r_idlc = R["mtgb"], R["ctr"], R["occ"], R["idlc"]
+    r_ans, r_totc, r_ansr, r_idl = R["ans"], R["totc"], R["ansr"], R["idl"]
+    r_fb, r_ph = R["fb"], R["ph"]
+    r_ghrs, r_cph = R.get("ghrs"), R.get("cph")
 
     rows = [
-        (r_hrs,  "שעות נטו",
+        (r_hrs,  "שעות נטו" if internal else "שעות עבודה",
          round(kpi.get("hours", 0), 1), "0.0",
-         "ללא הפסקות — לתיאומים/שעה", None, None, "—"),
-
-        (r_ghrs, "שעות ברוטו",
-         round(kpi.get("gross_hours", kpi.get("hours", 0)), 1), "0.0",
-         "כולל הפסקות — לשיחות/שעה", None, None, "—"),
+         "ללא הפסקות — לתיאומים/שעה" if internal else "—", None, None, "—"),
 
         (r_wd,   "ימים בתפקיד",
          role_days, None,
@@ -750,9 +801,14 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
          _GOOD_FG if center_meets else _BAD_FG,
          f"=B{r_mtg}*{center_rate}*{int(center_meets)}"),
 
+        # Volta is billed on occupancy; the agent is not paid on it
         (r_occ,  "אחוז תעסוקה",
          occ, "0.0%",
-         "—", *_status_color(occ, occ_good, occ_warn, True), "—"),
+         "—" if internal else f"≥ {occ_good*100:.0f}%",
+         *_status_color(occ, occ_good, occ_warn, True),
+         "—" if internal else
+         f"=ROUND(IF(B{r_occ}>={occ_good},{occ_bon_a},IF(B{r_occ}>={occ_warn},{occ_bon_b},0))"
+         + wd_mult.format(r_wd) + ",0)"),
 
         (r_idlc, "שיחות סרק",
          kpi.get("idle_calls", 0), None,
@@ -765,14 +821,6 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
         (r_totc, 'סה"כ שיחות',
          kpi.get("total_calls", kpi.get("answered_calls", 0)), None,
          "—", None, None, "—"),
-
-        (r_cph,  "שיחות לשעה",
-         f"=IF(B{r_ghrs}=0,0,B{r_totc}/B{r_ghrs})", "0.00",
-         f"≥ {cph_a} לשעה  ({cph_a * std_day:.1f} ליום)",
-         *_status_color(kpi.get("calls_per_hour", 0), cph_a, cph_c, True),
-         f"=ROUND(IF(B{r_cph}>={cph_a},{cph_a_bon},"
-         f"IF(B{r_cph}>={cph_b},{cph_b_bon},IF(B{r_cph}>={cph_c},{cph_c_bon},0)))"
-         + wd_mult.format(r_wd) + ",0)"),
 
         (r_ansr, "אחוז מענה",
          f"=IF(B{r_totc}=0,0,B{r_ans}/B{r_totc})", "0.0%",
@@ -798,8 +846,23 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
          _GOOD_BG if ph_count > 0 else None, _GOOD_FG if ph_count > 0 else None,
          f"=B{r_ph}*{ph_emp_rate}"),
     ]
-    # an approved hourly bonus gets its own line, right above the total
-    hourly = bonus.get("hourly_bonus", 0)
+    if internal:
+        rows += [
+            (r_ghrs, "שעות ברוטו",
+             round(kpi.get("gross_hours", kpi.get("hours", 0)), 1), "0.0",
+             "כולל הפסקות — לשיחות/שעה", None, None, "—"),
+
+            (r_cph,  "שיחות לשעה",
+             f"=IF(B{r_ghrs}=0,0,B{r_totc}/B{r_ghrs})", "0.00",
+             f"≥ {cph_a} לשעה  ({cph_a * std_day:.1f} ליום)",
+             *_status_color(kpi.get("calls_per_hour", 0), cph_a, cph_c, True),
+             f"=ROUND(IF(B{r_cph}>={cph_a},{cph_a_bon},"
+             f"IF(B{r_cph}>={cph_b},{cph_b_bon},IF(B{r_cph}>={cph_c},{cph_c_bon},0)))"
+             + wd_mult.format(r_wd) + ",0)"),
+        ]
+
+    # an approved hourly bonus gets its own line, right above the total — ours to pay
+    hourly = bonus.get("hourly_bonus", 0) if internal else 0
     r_last = r_ph
     if hourly:
         r_last = r_ph + 1
@@ -833,6 +896,7 @@ def _populate_agent_sheet(ws, kpi: dict, bonus: dict,
                     r_mtgb: bonus["meetings_bonus"] - ctr_b,
                     r_ctr:  ctr_b,
                     r_cph:  bonus.get("calls_bonus", 0),
+                    r_occ:  bonus.get("occupancy_bonus", 0),
                     r_idl:  bonus["idle_bonus"],
                     r_fb:   bonus["feedback_bonus"],
                     r_ph:   bonus["phoenix_bonus"],

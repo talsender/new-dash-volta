@@ -144,6 +144,8 @@ def render():
     res           = st.session_state[_SS_KEY]
     kpi_data      = res["kpi_data"]
     bonus_data    = res["bonus_data"]
+    # results saved before the split have no client side; bill them on agent data
+    client_bonus_data = res.get("client_bonus_data", bonus_data)
     center_rate   = res["center_rate"]
     center_meets  = res["center_meets"]
     manager_bonus = res["manager_bonus"]
@@ -229,19 +231,35 @@ def render():
                 )
             os.unlink(af_path)
 
-    # ── Center Excel download ────────────────────────────────────────────────
+    # ── Two workbooks: ours, and the one Volta is billed against ─────────────
     st.markdown("---")
-    with tempfile.NamedTemporaryFile(suffix='.xlsx', delete=False) as f:
-        xl_path = f.name
-    export_monthly_bonus(bonus_data, billing, month_label, xl_path,
-                         kpi_data=kpi_data,
-                         manager_bonus=manager_bonus,
-                         manager_name="טל סנדר",
-                         center_meets=center_meets)
-    with open(xl_path, 'rb') as f:
-        xl_bytes = f.read()
-    st.download_button("הורד Excel מוקד מלא", xl_bytes, file_name=f"bonuses_{month_label}.xlsx")
-    os.unlink(xl_path)
+
+    def _workbook(data, audience):
+        with tempfile.NamedTemporaryFile(suffix='.xlsx', delete=False) as f:
+            path = f.name
+        export_monthly_bonus(data, billing, month_label, path,
+                             kpi_data=kpi_data,
+                             manager_bonus=manager_bonus,
+                             manager_name="טל סנדר",
+                             center_meets=center_meets,
+                             audience=audience,
+                             client_bonus_data=client_bonus_data)
+        with open(path, 'rb') as f:
+            content = f.read()
+        os.unlink(path)
+        return content
+
+    internal_bytes = _workbook(bonus_data, "internal")
+    # the only file that ever leaves for Volta — occupancy-based, nothing about calls
+    xl_bytes = _workbook(client_bonus_data, "client")
+
+    d1, d2 = st.columns(2)
+    d1.download_button("הורד Excel פנימי — מה שהנציגים מקבלים", internal_bytes,
+                       file_name=f"bonuses_internal_{month_label}.xlsx")
+    d2.download_button("הורד Excel לוולטה — מה שנשלח ללקוח", xl_bytes,
+                       file_name=f"bonuses_{month_label}.xlsx")
+    st.caption("הקובץ הפנימי כולל את יעד השיחות, הבונוס השעתי וגיליון השוואה — "
+               "לא לשלוח אותו ללקוח. למייל של וולטה מצורף רק הקובץ השני.")
 
     # ── Step 4: email ────────────────────────────────────────────────────────
     ui.section_header("שליחת מיילים", step=4)
