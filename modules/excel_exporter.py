@@ -419,7 +419,7 @@ def export_monthly_bonus(bonus_data: list, billing: dict,
 
     mgr_ri = len(bonus_data) + ds
     ws.row_dimensions[mgr_ri].height = 22
-    _cell(ws, mgr_ri, 1, "רבקה כהן",  bg="E8F0FE", align=_CTR)
+    _cell(ws, mgr_ri, 1, "תמי פריד",  bg="E8F0FE", align=_CTR)
     _cell(ws, mgr_ri, 2, 92369,        bg="E8F0FE", align=_CTR)
     _cell(ws, mgr_ri, 3, manager_name, bg="E8F0FE", align=_RGT, bold=True)
     mbg, mfg = _bonus_color(manager_bonus)
